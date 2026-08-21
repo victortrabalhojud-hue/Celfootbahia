@@ -1008,7 +1008,7 @@ function renderElenco(){
       <span class="pname">${l.nome}</span><span class="muted" style="font-size:11px">no ${l.toNome} · volta na virada</span></div>`).join('')}</div></div>`:'';
   const backList=(G.loanReturns||[]).length?`<div class="card" style="border-color:var(--grass)"><div class="eyebrow grass" style="margin-bottom:8px">⇄ Voltaram de empréstimo</div>
     <div class="plist">${G.loanReturns.map(l=>`<div class="prow"><span class="pname">${l.nome}</span>
-      <span class="muted" style="font-size:11px">${l.de} · ${l.ovrOut} → <b class="grass">${l.ovrIn}</b></span></div>`).join('')}</div></div>`:'';
+      <span class="muted" style="font-size:11px">${l.de} · ${l.jogos!=null?`${l.jogos} jogos · `:''}${l.ovrOut} → <b class="${l.ovrIn>l.ovrOut?'grass':'muted'}">${l.ovrIn}</b></span></div>`).join('')}</div></div>`:'';
   document.getElementById('screen-elenco').innerHTML=`
    <div class="row" style="justify-content:space-between;margin-bottom:12px">
      <div><div class="section-title">Elenco — ${my.nome}</div>
@@ -1585,6 +1585,37 @@ function acceptTransferOffer(pid){
   repairLineup(my);
   refreshTop();renderMercado();toast(`${player.nome} vendido ao ${buyer.nome} por ${money(o.fee)} didim.`);
 }
+function counterTransferOffer(pid){
+  // pedir mais caro: o clube aceita, cobre parcialmente ou desiste
+  const o=G.transferOffers.find(x=>x.playerId===pid);if(!o)return;
+  const p=G.teams[G.myId].squad.find(x=>x.id===pid);if(!p)return;
+  const inp=document.getElementById('counterVal_'+pid);
+  const v=parseFloat(String(inp&&inp.value||'').replace(',','.'));
+  if(!v||v<=0)return toast('Informe um valor em milhões.');
+  const pedido=Math.round(v*1e6);
+  if(pedido<=o.fee)return toast('Peça um valor maior que a proposta atual.');
+  if(o.countered)return toast('Você já fez uma contraproposta por este jogador.');
+  const buyer=G.teams[o.from];
+  const teto=Math.round(p.valor*rnd(1.5,2.1)*(buyer.prestige/60));   // até onde o comprador pode ir
+  const caixa=G.budgets[o.from]||0;
+  const limite=Math.min(teto,caixa);
+  o.countered=true;
+  if(pedido<=limite){                                    // aceitam o que você pediu
+    o.fee=pedido;o.expires=G.round+2;
+    refreshTop();renderMercado();
+    return toast(`${buyer.nome} ACEITOU sua contraproposta: ${money(pedido)}!`);
+  }
+  if(pedido<=limite*1.25&&Math.random()<0.55){           // cobrem parcialmente
+    const meio=Math.round((o.fee+limite)/2);
+    o.fee=meio;o.expires=G.round+2;
+    refreshTop();renderMercado();
+    return toast(`${buyer.nome} não chegou ao seu pedido, mas subiu para ${money(meio)}.`);
+  }
+  // acham caro demais e desistem
+  G.transferOffers=G.transferOffers.filter(x=>x.playerId!==pid);
+  refreshTop();renderMercado();
+  toast(`${buyer.nome} achou o valor alto demais e desistiu da negociação.`);
+}
 function rejectTransferOffer(pid){G.transferOffers=G.transferOffers.filter(x=>x.playerId!==pid);refreshTop();renderMercado();}
 function renewDemand(p){
   // exigência salarial: craque e jogador em alta cobram mais caro para renovar
@@ -1647,7 +1678,13 @@ function renderMercado(){
          <div class="oinfo"><div style="font-weight:700">${b.nome} quer ${p.nome} <span class="pos ${p.grupo}">${p.grupo}</span></div>
            <div class="muted" style="font-size:12px">Oferta <span class="amber">${money(o.fee)}</span> · valor ${money(p.valor)} · OVR ${p.ovr} · contrato ${p.contract||0}a</div></div>
          <div class="row"><button class="btn" onclick="acceptTransferOffer(${o.playerId})">Aceitar</button>
-           <button class="btn ghost" onclick="rejectTransferOffer(${o.playerId})">Recusar</button></div></div>`;}).join('')}</div></div>`:'';
+           <button class="btn ghost" onclick="rejectTransferOffer(${o.playerId})">Recusar</button></div>
+         <div class="row" style="gap:6px;margin-top:8px;flex:1 1 100%;border-top:1px solid var(--line);padding-top:8px">
+           <span class="muted" style="font-size:11px">Contraproposta:</span>
+           <input id="counterVal_${o.playerId}" type="number" step="0.5" min="0" value="${Math.round(o.fee*1.4/1e6*10)/10}" ${o.countered?'disabled':''}
+             style="width:88px;background:rgba(10,16,28,.8);border:1px solid var(--line-hi);border-radius:8px;color:var(--text);padding:6px 8px;font-family:var(--mono);font-size:13px">
+           <span class="muted" style="font-size:11px">mi</span>
+           <button class="btn ghost" style="padding:6px 10px;font-size:11px" ${o.countered?'disabled':''} onclick="counterTransferOffer(${o.playerId})">${o.countered?'já negociado':'📨 Pedir mais'}</button></div></div>`;}).join('')}</div></div>`:'';
   // minhas propostas de compra (negociação)
   const buyBlock=(G.buyOffers&&G.buyOffers.length)?`<div class="card" style="border-color:var(--line);margin-bottom:14px">
      <div class="eyebrow" style="margin-bottom:10px">Minhas propostas de compra <span class="muted">· ${money(reservedCash())} reservados</span></div>
@@ -3474,13 +3511,26 @@ function renderBase(){
     ${rows}`;
 }
 /* ===================== EMPRÉSTIMOS ===================== */
+function loanRoleAt(p,team){
+  // que papel o jogador teria naquele elenco: define quanto ele vai jogar
+  const mesmaPos=team.squad.filter(x=>x.grupo===p.grupo).sort((a,b)=>b.ovr-a.ovr);
+  const melhores=mesmaPos.filter(x=>x.ovr>p.ovr).length;
+  const vagas=p.grupo==='GOL'?1:p.grupo==='DEF'?4:3;
+  if(melhores<vagas-1)return {key:'titular',label:'Titular absoluto',play:1.0,cls:'grass'};
+  if(melhores<vagas)return {key:'titular2',label:'Titular na maioria',play:0.8,cls:'grass'};
+  if(melhores<vagas+2)return {key:'rodizio',label:'Rodízio / entra bastante',play:0.55,cls:'amber'};
+  return {key:'banco',label:'Reserva — jogaria pouco',play:0.25,cls:'danger'};
+}
 function loanCandidates(pid){
-  // clubes de divisão igual ou inferior interessados em emprestar o jogador
+  // clubes interessados: mistura de opções onde ele seria titular e onde aprenderia mais
   const p=pById(pid);if(!p)return[];
   const my=G.teams[G.myId];
-  return activeTeams().filter(t=>t.id!==G.myId&&t.div>=my.div&&t.squad.length<SQUAD_MAX)
-    .filter(t=>t.str>=p.ovr-14&&t.str<=p.ovr+16)          // clube compatível com o nível do jogador
-    .sort((a,b)=>b.str-a.str).slice(0,5);
+  const pool=activeTeams().filter(t=>t.id!==G.myId&&t.div>=my.div&&t.squad.length<SQUAD_MAX
+    &&t.str>=p.ovr-22&&t.str<=p.ovr+20);
+  const titular=pool.filter(t=>loanRoleAt(p,t).play>=0.8).sort((a,b)=>b.str-a.str);   // joga sempre
+  const meio=pool.filter(t=>{const v=loanRoleAt(p,t).play;return v>=0.5&&v<0.8;}).sort((a,b)=>b.str-a.str);
+  const forte=pool.filter(t=>loanRoleAt(p,t).play<0.5).sort((a,b)=>b.str-a.str);      // aprende mais, joga menos
+  return [...titular.slice(0,3),...meio.slice(0,2),...forte.slice(0,2)].slice(0,6);
 }
 function loanPlayer(pid,toId){
   const my=G.teams[G.myId];const i=my.squad.findIndex(p=>p.id===pid);if(i<0)return;
@@ -3498,23 +3548,33 @@ function loanPlayer(pid,toId){
   renderElenco();
 }
 function loansReturn(){
-  // devolve os emprestados na virada de temporada, com a evolução que tiveram
+  // devolve os emprestados na virada, com evolução conforme os MINUTOS que ele realmente teve
   if(!Array.isArray(G.loans)||!G.loans.length){G.loanReturns=[];return;}
   const my=G.teams[G.myId];const voltaram=[];
   G.loans.forEach(l=>{
     const dest=G.teams[l.toId];if(!dest)return;
     const j=dest.squad.findIndex(x=>x.id===l.pid);if(j<0)return;
     const p=dest.squad[j];
-    // jogar de verdade acelera a evolução do jovem emprestado
+    // minutagem efetiva: papel no elenco + variação da temporada (lesões, técnico, forma)
+    const role=loanRoleAt(p,dest);
+    const jogos=Math.max(0,Math.round(30*role.play*rnd(0.75,1.1)));
+    const min=clamp(jogos/30,0,1);
+    // qualidade do ambiente: clube mais forte que o jogador ensina mais (se ele jogar)
+    const nivel=clamp(1+((dest.str-p.ovr)/40),0.85,1.3);
     const room=(p.pot||p.ovr)-p.ovr;
-    const ganho=room>0?Math.round(rnd(0.6,1.6)+room*0.10):0;
+    let ganho=0;
+    if(room>0){
+      const base=(0.4+room*0.11)*nivel;                 // teto do aprendizado naquele clube
+      ganho=Math.round(base*(0.25+min*0.95)+rnd(-0.3,0.6));   // pouco jogo → pouco ganho
+      ganho=Math.max(min<0.35?0:1,Math.min(ganho,room));       // banco pode render 0; nunca passa do potencial
+    }
     p.ovr=clamp(p.ovr+ganho,40,94);
     if(p.ovr>p.pot)p.pot=p.ovr;
     p.valor=Math.round(playerValue(p.ovr,p.idade));
-    p.onLoan=false;p.loanTo=null;p.teamId=my.id;
+    p.onLoan=false;p.loanTo=null;p.teamId=my.id;p.apps=0;p.xp=0;p.goals=0;p.assists=0;
     dest.squad.splice(j,1);
     if(my.squad.length<SQUAD_MAX)my.squad.push(p);
-    voltaram.push({nome:p.nome,de:l.toNome,ovrOut:l.ovrOut,ovrIn:p.ovr});
+    voltaram.push({nome:p.nome,de:l.toNome,ovrOut:l.ovrOut,ovrIn:p.ovr,jogos,papel:role.label});
   });
   G.loans=[];G.loanReturns=voltaram;
   repairLineup(my);
@@ -3529,11 +3589,14 @@ function openLoanModal(pid){
       <div><div class="section-title" style="font-size:18px">Emprestar ${p.nome}</div>
       <div class="muted" style="font-size:12px">${p.grupo} · OVR ${p.ovr} · potencial ${p.pot||p.ovr} · ${p.idade}a</div></div>
       <button class="btn ghost" style="padding:6px 10px" onclick="closeLoanModal()">✕</button></div>
-    <div class="muted" style="font-size:12px;margin-bottom:10px">Jogando com regularidade, ele evolui mais rápido e volta ao seu elenco na virada da temporada.</div>
-    ${cands.length?cands.map(t=>`<div class="prow" style="cursor:pointer" onclick="closeLoanModal();loanPlayer(${p.id},${t.id})">
-      <span class="pname">${t.nome}</span>
-      <span class="muted" style="font-size:11px">${DIV_NAMES[t.div]} · força ${t.str}</span>
-      <span class="grass" style="font-weight:700">Emprestar ▸</span></div>`).join('')
+    <div class="muted" style="font-size:12px;margin-bottom:10px">Quanto <b>mais ele jogar</b>, mais evolui. Clube forte ensina mais — mas só se ele for aproveitado. Escolha pensando na minutagem:</div>
+    ${cands.length?cands.map(t=>{const r=loanRoleAt(p,t);
+      return `<div class="prow" style="cursor:pointer;flex-wrap:wrap" onclick="closeLoanModal();loanPlayer(${p.id},${t.id})">
+      <span class="pname" style="flex:1 1 60%">${t.nome}</span>
+      <span class="grass" style="font-weight:700">Emprestar ▸</span>
+      <span style="flex:1 1 100%;display:flex;gap:8px;align-items:center;margin-top:2px">
+        <span class="muted" style="font-size:11px">${DIV_NAMES[t.div]} · força ${t.str}</span>
+        <span class="${r.cls}" style="font-size:11px;font-weight:700">${r.label}</span></span></div>`;}).join('')
       :'<div class="muted" style="font-size:12px">Nenhum clube interessado neste jogador agora.</div>'}</div>`;
   document.body.appendChild(div);
 }
